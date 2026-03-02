@@ -1,0 +1,385 @@
+---
+title: "Economic and Social Development Analysis of Countries"
+author: "Ryan Riebesehl"
+date: "12-15-2025"
+output: html_document
+fontsize: 11pt
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# STAT 4750: Final Project
+
+## 1. Introduction:
+
+### 1.1 Data Overview
+
+Understanding the factors that distinguish developed from developing countries is crucial for policymakers and researchers working on global development challenges. My analysis examines economic and social development indicators across multiple countries (pulling from 2016), focusing on identifying patterns and predictive models that characterize national development levels. By applying multivariate statistical methods to this dataset, I aim to uncover the underlying structure of country development and provide insights into which indicators most strongly differentiate development status.
+
+The dataset includes both developed and developing countries across various continents, with measurements spanning economic performance (GDP, debt, trade), social welfare (HDI, life expectancy, fertility rate), and environmental impact (CO2 emissions). This multidimensional approach allows me to examine development holistically.
+
+### 1.2 Variable Overview
+
+-   **Categorical Variables**: Continent, Country, Development Status
+-   **Economic Indicators**: Annual GDP, GDP per capita, Debt, Expenditure, Exports, Imports
+-   **Social Indicators**: Population, Fertility Rate, Crude Death Rate, HDI, Life Expectancy
+-   **Governance**: Corruption Index
+-   **Environmental**: CO2 Tons per Capita
+
+```{r}
+# Libraries needed for analysis:
+library(ggplot2)
+library(dplyr)
+library(GGally)
+library(reshape2)
+library(mvShapiroTest)
+library(car)
+library(biotools)
+library(DescTools)
+library(MASS)
+library(cluster)
+library(rpart)
+library(rpart.plot)
+library(GPArotation)
+```
+
+```{r}
+# Loading data:
+data <- read.csv('/Users/ryanriebesehl/Desktop/STAT 475/sample-data.csv', stringsAsFactors = FALSE)
+
+# Structure of data:
+str(data)
+
+# Summary statistics for the 11 variables I plan to use for this analysis:
+summary(data[, c("GDP.per.capita", "Debt.Per.Capita", "Expenditure.Per.Capita",
+                     "Corruption.Index", "Exports...GDP", "Imports...GDP",
+                     "Fertility.Rate", "Crude.death.rate", "HDI", 
+                     "Life.expectancy", "CO2.Tons.per.capita")])
+```
+
+### 1.3 Research Questions:
+
+Based on the structure of the data and variables, I will investigate the following research questions:
+
+1.  **Do developed and developing countries differ significantly in their economic and social indicators?** I will examine whether the mean vectors of key development indicators differ between developed and developing countries using multivariate analysis.
+2.  **Can we identify distinct clusters of countries based on their socioeconomic profiles?** Using a clustering method (k-means), I will explore natural groupings of countries that share similar economic and social characteristics.
+3.  **What underlying components explain the variation in country development indicators?** Through PCA, I will identify the components that capture the essence of country development.
+4.  **Can we predict a country's development status (developed vs. developing) based on economic and social indicators?** Using a classification method, I will build a predictive model (decision tree) to classify countries and identify the most important predictors.
+
+## 2. Data Preprocessing
+
+```{r}
+# Focusing on most recent year (2016):
+data_2016 <- data %>% 
+  filter(Date == 2016) %>%
+  na.omit()
+
+# Key continuous variables for analysis (11):
+continuous_vars <- c("GDP.per.capita", "Debt.Per.Capita", "Expenditure.Per.Capita",
+                     "Corruption.Index", "Exports...GDP", "Imports...GDP",
+                     "Fertility.Rate", "Crude.death.rate", "HDI", 
+                     "Life.expectancy", "CO2.Tons.per.capita")
+
+# Analysis Dataset:
+analysis_data <- data_2016 %>%
+  dplyr::select(Country, Continent, status, all_of(continuous_vars)) %>%
+  na.omit()
+
+
+# Checking for completeness:
+cat("Number of countries in 2016 analysis:", nrow(analysis_data), "\n")
+cat("Developed countries:", sum(analysis_data$status == "Developed"), "\n")
+cat("Developing countries:", sum(analysis_data$status == "Developing"), "\n")
+```
+
+**Data Preparation Summary**: I focused on the 2016 data to provide the most recent snapshot of global development patterns while ensuring data completeness across all variables of interest. Potential missing values were removed and I used 11 key variables to represent economic, social, and environmental dimensions of development. This preprocessing ensures that the analyses are conducted on a clean dataset suitable for multivariate statistical methods.
+
+## 3. Exploratory Data Analysis
+
+### 3.1 Data Visualization:
+
+```{r}
+# Boxplots comparing developed vs. developing countries:
+data_melt <- melt(analysis_data, 
+                  id.vars = c("Country", "Continent", "status"),
+                  measure.vars = continuous_vars)
+
+ggplot(data_melt, aes(x = variable, y = value, fill = status)) +
+  geom_boxplot() +
+  facet_wrap(~ variable, scales = "free", ncol = 3) +
+  theme_bw() +
+  theme(axis.text.x = element_blank(),
+        axis.ticks.x = element_blank(),
+        legend.position = "bottom") +
+  labs(title = "Distribution of Economic and Social Indicators by Development Status",
+       x = "", y = "Value", fill = "Development Status")
+```
+
+**Interpretation**: The boxplots reveal some differences between developed and developing countries across most indicators, with developed countries showing higher values for GDP per capita, HDI, life expectancy, and corruption index. In contrast, developing countries have higher fertility rates and lower CO2 emissions per capita, reflecting different demographic stages and industrialization levels. These visual patterns provide initial evidence that development status is associated with profiles across economic, social, and environmental dimensions.
+
+### 3.2 Correlation Analysis
+
+```{r}
+# Correlation matrix:
+cor_matrix <- cor(analysis_data[, continuous_vars])
+print(round(cor_matrix, 2), na.print = "")
+
+ggpairs(analysis_data[, continuous_vars])
+
+
+# Heatmap:
+cor_melt <- melt(cor_matrix)
+
+ggplot(cor_melt, aes(Var1, Var2, fill = value)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(low = "blue", high = "red", mid = "white", 
+                       midpoint = 0, limit = c(-1,1)) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 9),
+        axis.text.y = element_text(size = 9)) +
+  labs(title = "Correlation Matrix of Development Indicators",
+       x = "", y = "", fill = "Correlation")
+```
+
+**Interpretation**: There are strong, positive correlations between GDP per capita, expenditure per capita, and corruption index (correlations \> 0.85), which indicates that these economic and governance measures are closely related and tend to improve together in more developed nations. HDI has a very strong positive correlation with life expectancy (0.92), and GDP per capita (0.79), indicating that the Human Development Index captures both economic prosperity and health outcomes. Fertility rate has strong negative correlations with HDI (-0.83) and life expectancy (-0.86), suggesting that development is associated with declining birth rates.
+
+## 4. Statistical Methods and Analysis
+
+\*The analysis uses multivariate normality testing, MANOVA, Bonferroni-adjusted inference for means, PCA, k-means clustering, and classification trees.
+
+### 4.1 Research Question 1: Multivariate Comparison
+
+```{r}
+# Grouping:
+developed <- analysis_data %>% 
+  filter(status == "Developed") %>% 
+  dplyr::select(all_of(continuous_vars))
+
+developing <- analysis_data %>% 
+  filter(status == "Developing") %>% 
+  dplyr::select(all_of(continuous_vars))
+
+# Shapiro-Wilk test:
+cat("Normality Test for Developed Countries:\n")
+test_developed <- mvShapiro.Test(as.matrix(developed))
+print(test_developed)
+
+cat("\nNormality Test for Developing Countries:\n")
+test_developing <- mvShapiro.Test(as.matrix(developing))
+print(test_developing)
+```
+
+[H0]{.underline}: Data does follow a multivariate normal distribution.
+
+[Ha]{.underline}: Data does not follow a multivariate normal distribution.
+
+[Test Stat]{.underline}: MVW = 0.94987, 0.79414.
+
+[P-Values]{.underline}: 0.006273, 2.2\*10\^-16.
+
+[Conclusion]{.underline}: Because the p-values are both less than 0.05, meaning we reject the null and conclude there is evidence the data for developed and developing countries does not follow a multivariate normal distribution. While MANOVA is robust to departures from normality, these results suggest the need for caution in interpretations.
+
+```{r}
+# Box m test:
+boxM_result <- boxM(analysis_data[, continuous_vars], 
+                     analysis_data$status)
+print(boxM_result)
+
+# MANOVA:
+# 6 of the variables:
+manova_fit <- lm(cbind(GDP.per.capita, HDI, Life.expectancy, 
+                       Fertility.Rate, Corruption.Index, CO2.Tons.per.capita) ~ status, 
+                 data = analysis_data)
+
+manova_result <- Manova(manova_fit)
+summary(manova_result)
+```
+
+\*To maintain a stable covariance estimate and reduce dimensionality, the MANOVA analysis focuses on a subset of 6 core indicators/variables.
+
+[H0]{.underline}: mu_developed = mu_developing
+
+[Ha]{.underline}: mu_developed =/= mu_developing
+
+[Test Stat]{.underline}: Wilk's Lambda = 0.454082.
+
+[P-value]{.underline}: 3.2852\*10\^-11.
+
+[Conclusion]{.underline}: Because the p-value is less than 0.05, we reject the null and conclude that there is evidence developed and developing countries differ significantly. This suggests that development status is associated with systematic differences across multiple dimensions simultaneously. Additionally, the Box M test suggests that there is evidence of heterogeneity in the covariance matrices. However, Wilk's lambda is generally robust to violations of this assumption.
+
+```{r}
+# Bonferroni CIs:
+n_developed <- nrow(developed)
+n_developing <- nrow(developing)
+p <- length(continuous_vars)
+g <- 2
+level <- 0.95
+
+c_bon <- qt(1 - (1 - level) / (2 * p), df = n_developed + n_developing - 2)
+
+# Means and variances:
+mean_developed <- colMeans(developed)
+mean_developing <- colMeans(developing)
+var_developed <- var(developed)
+var_developing <- var(developing)
+
+lower_ci <- mean_developed - mean_developing - 
+  c_bon * sqrt(diag(var_developed / n_developed + var_developing / n_developing))
+
+upper_ci <- mean_developed - mean_developing + 
+  c_bon * sqrt(diag(var_developed / n_developed + var_developing / n_developing))
+
+# Results:
+ci_results <- data.frame(
+  Difference = mean_developed - mean_developing,
+  Lower_CI = lower_ci,
+  Upper_CI = upper_ci,
+  Significant = !(lower_ci < 0 & upper_ci > 0)
+)
+
+ci_results
+```
+
+**Interpretation**: I used Bonferroni intervals to control the family-wise error rate across multiple mean comparisons. 8/11 of the intervals do not contain zero, giving evidence that these variables contribute to the differences between developed and developing countries. Where two intervals, Exports GDP and Imports GDP contain zero, meaning that there is evidence that these variables are not statistically significant between developed and developing countries.
+
+### 4.2 Research Question 2: Clustering Analysis
+
+\*[Assumptions]{.underline}: Clusters are of similar size and variance and all variables are as equally important.
+
+```{r}
+# Standardize Data:
+scaled_data <- scale(analysis_data[, continuous_vars])
+
+#Finding optimal number of clusters:
+wss <- sapply(1:10, function(k) {
+  kmeans(scaled_data, centers = k, nstart = 25)$tot.withinss
+})
+
+#Elbow plot:
+qplot(1:10, wss, geom = c("point", "line"),
+      xlab = "Number of Clusters", 
+      ylab = "Total Within-Cluster Sum of Squares",
+      main = "Elbow Method for Optimal K")
+
+# K-means with k=3:
+set.seed(123)
+kmeans_result <- kmeans(scaled_data, centers = 3, nstart = 25)
+
+analysis_data$cluster <- as.factor(kmeans_result$cluster)
+
+# Visualizing clusters with first two PCs
+pca_result <- prcomp(scaled_data, scale. = FALSE)
+
+cluster_plot_data <- data.frame(
+  PC1 = pca_result$x[, 1],
+  PC2 = pca_result$x[, 2],
+  Cluster = analysis_data$cluster,
+  Status = analysis_data$status
+)
+
+ggplot(cluster_plot_data, aes(x = PC1, y = PC2, color = Cluster, shape = Status)) +
+  geom_point(size = 3, alpha = 0.7) +
+  theme_bw() +
+  labs(title = "K-means Clustering Results (K=3)",
+       subtitle = "Visualized using first two principal components",
+       x = "First Principal Component",
+       y = "Second Principal Component")
+```
+
+**Interpretation**: The elbow plot suggests the optimal number of clusters is around 3. The k-means clustering with k=3 reveals natural grouping of countries with distinct profiles. Cluster 1 likely represents lower-income developing countries, cluster 2 likely represents emerging economies with moderate development, and cluster 3 likely represents high-income developed countries with strong social indicators.
+
+### 4.3 Research Question 3: Principal Component Analysis
+
+\*[Assumptions]{.underline}: Linearity between variables, the data is continuous and has sufficient variance, outliers are minimal.
+
+```{r}
+# PCA on standardized data:
+pca_full <- prcomp(analysis_data[, continuous_vars], scale. = TRUE)
+
+# Scree plot:
+p_vars <- length(continuous_vars)
+qplot(1:p_vars, pca_full$sdev^2, geom = c("point", "line"),
+      xlab = "Principal Component Number", 
+      ylab = "Eigenvalue (Variance)",
+      main = "Scree Plot for PCA")
+
+# Variance explained:
+summary(pca_full)
+
+# Loadings:
+pca_full$rotation
+```
+
+**Interpretation**: The scree plot indicates that 3 PCs make up the majority of the variance (make up about 81% of the total variance). The PCA loadings reveal that PC1 represents overall economic and human development, with higher values indicating wealthier countries with better governance, higher HDI, life expectancy, and lower fertility rates. PC2 represents trade openness, where countries with more higher scores are those whose exports and imports constitute a larger share of GDP. PC3 represents population health and mortality structure, distinguishing countries with higher death rates and lower life expectancy from those with healthier demographic profiles.
+
+### 4.4 Research Question 4: Classification Analysis
+
+```{r}
+# Classification Tree:
+class_data <- analysis_data %>%
+  dplyr::select(status, all_of(continuous_vars))
+
+class_data$status <- as.factor(class_data$status)
+
+# Split into training and testing:
+set.seed(123)
+train_idx <- sample(1:nrow(class_data), size = 0.7 * nrow(class_data))
+train_data <- class_data[train_idx, ]
+test_data <- class_data[-train_idx, ]
+
+# Build tree:
+tree_model <- rpart(status ~ ., data = train_data, method = "class",
+                    control = rpart.control(cp = 0.01))
+
+rpart.plot(tree_model, main = "Classification Tree for Development Status")
+
+# Variable Importance:
+var_imp <- tree_model$variable.importance
+var_imp_df <- data.frame(
+  Variable = names(var_imp),
+  Importance = as.numeric(var_imp)
+) %>%
+  arrange(desc(Importance))
+
+print(var_imp_df)
+
+# Accuracy:
+tree_pred <- predict(tree_model, test_data, type = "class")
+tree_conf <- table(Predicted = tree_pred, Actual = test_data$status)
+print(tree_conf)
+
+tree_accuracy <- sum(diag(tree_conf)) / sum(tree_conf)
+cat("\nClassification Tree Accuracy:", round(tree_accuracy, 3), "\n")
+```
+
+**Interpretation**: The classification tree shows the hierarchical decision rule for classifying countries as developed or developing with the most important variables for classification at the top of the tree (HDI, Debt per capita, expenditure per capita). The tree accuracy on the test set was about 84%, which is fairly accurate, indicating the model generalized to unseen data fairly well and performed well for predicting a country's development status.
+
+## 5. Conclusion and Discussion
+
+### 5.1 Summary of Findings
+
+**Research Question 1**: Developed and developing countries differ significantly across economic, social, and governance indicators. The MANOVA results provide strong evidence that the mean vectors of key development variables are not equal between the two groups, confirming multivariate differences. Variables such as GDP per capita, HDI, life expectancy, fertility rate, and corruption index were especially important in distinguishing development status.
+
+**Research Question 2**: Clustering analysis identified approximately three distinct groups of countries based on socioeconomic profiles. These clusters broadly correspond to low-income developing countries, emerging or middle-income economies, and high-income developed nations. This suggests that development exists along a continuum.
+
+**Research Question 3**: Principal Component Analysis showed that the first three components explain approximately 81.1% of the total variance in development indicators. PC1 (54.7%) represents overall economic and human development, PC2 (17.0%) reflects trade openness, while PC3 (9.4%) captures population health and mortality differences across countries.
+
+**Research Question 4**: The decision tree demonstrated that development status can be predicted reasonably well using economic and social indicators. The decision tree achieved an accuracy of approximately 84%, with HDI, debt per capita, and expenditure per capita being the most influential predictors. This indicates that development status is strongly linked to a combination of economic capacity and human development outcomes.
+
+### 5.2 Implications
+
+The results highlight that development is a multidimensional concept driven by economic, social, and governance factors. Policymakers should therefore focus on integrated strategies that address income growth, health, and institutional quality simultaneously rather than in isolation.
+
+### 5.3 Limitations/Problems Faced
+
+My analysis relies on cross-sectional data from a single year, which limits the ability to capture dynamic development over time. Violations of multivariate normality and homogeneity of covariance assumptions may also affect the robustness of some inferential results.
+
+### 5.4 Conclusion
+
+This project demonstrates that developed and developing countries differ significantly across a wide range of economic, social, and environmental indicators. Multivariate methods revealed clear group distinctions with meaningful clusters and underlying global development patterns. Predictive modeling further showed that development status can be classified with relatively high accuracy using a set of key indicators. Overall, the findings reinforce the importance of a holistic, data-driven perspective on economic development.
+
+## 6. References
+
+Country Classification- <https://www.un.org/en/development/desa/policy/wesp/wesp_current/2014wesp_country_classification.pdf>
